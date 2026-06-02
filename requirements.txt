@@ -1,0 +1,28 @@
+# Multi-Agent Research Paper Assistant — dependencies
+# One shared env runs BOTH the vLLM model server and the LangGraph agent app.
+# Exact versions are pinned below (verified install on the cluster's RTX 4090
+# nodes, CUDA 13 / driver 580.82). A full transitive lock is in pip-freeze.txt.
+#
+# Setup:  bash scripts/setup_env.sh   (creates conda env "mas", python 3.12)
+
+# --- Inference engine (shared model server) ---
+vllm==0.22.0
+# torch is pulled in by vllm (torch==2.11.0, CUDA 13 wheels)
+
+# --- Multi-agent orchestration ---
+langgraph==1.2.2
+langchain-core==1.4.0
+langchain-openai==1.2.2
+
+# --- OpenAI-compatible client (agents -> vLLM server) ---
+openai==2.40.0
+
+# --- PDF text + figure extraction ---
+PyMuPDF==1.27.2.3
+Pillow==12.2.0
+
+# --- Utilities ---
+pydantic>=2.0.0
+python-dotenv>=1.0.0
+requests>=2.31.0
+tqdm>=4.66.0
