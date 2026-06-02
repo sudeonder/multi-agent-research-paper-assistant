@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+# Conda
+.conda/
+# Jupyter
+.ipynb_checkpoints/
+# Models / large artifacts
+*.gguf
+*.safetensors
+*.bin
+models/
+hf_cache/
+# vLLM / SLURM logs & outputs
+*.out
+*.err
+slurm-*.out
+logs/
+# Data / generated reports
+outputs/
+*.pdf
+# Env files / secrets
+.env
+*.local
+# OS
+.DS_Store
