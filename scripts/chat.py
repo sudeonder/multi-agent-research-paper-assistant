@@ -11,6 +11,7 @@ Usage:
 In-chat commands:
     /reset   clear the conversation history
     /system  set a new system prompt (you'll be prompted for it)
+    /paradox ask the model to generate a physical paradox
     /exit    quit  (Ctrl-D or Ctrl-C also work)
 """
 import argparse
@@ -34,7 +35,7 @@ def main() -> None:
     client = OpenAI(base_url=base_url, api_key="EMPTY")
 
     print(f"Connected to {base_url}  (model: {args.model})")
-    print("Type your message. Commands: /reset, /system, /exit\n")
+    print("Type your message. Commands: /reset, /system, /paradox, /exit\n")
 
     messages = [{"role": "system", "content": args.system}]
 
@@ -61,6 +62,16 @@ def main() -> None:
                 messages = [{"role": "system", "content": args.system}]
                 print("[system prompt updated, history cleared]\n")
             continue
+        if user == "/paradox":
+            user = (
+                "Generate a fascinating physical paradox — something that seems to "
+                "contradict intuition or the laws of physics, yet has a real scientific "
+                "explanation. Describe the paradox vividly and then explain its resolution."
+            )
+        
+        if user == "/sude":
+            user = "make a joke:)"
+
 
         messages.append({"role": "user", "content": user})
 
