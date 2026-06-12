@@ -22,6 +22,8 @@ slurm-*.out
 logs/
 # Data / generated reports
 outputs/
+benchmarks/results/
+wandb/
 *.pdf
 # Env files / secrets
 .env

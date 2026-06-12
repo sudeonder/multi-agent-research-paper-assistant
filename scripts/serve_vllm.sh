@@ -1,14 +1,18 @@
 #!/bin/bash
 # Phase 2: shared vLLM server (Qwen2.5-VL-7B) on one RTX 4090 node.
 # Submit with:  sbatch scripts/serve_vllm.sh
-#SBATCH --job-name=vllm-mas
+#SBATCH --job-name=mas_qw7
 #SBATCH --partition=GPU_nvrtx4090
 #SBATCH --nodes=1
 #SBATCH --time=12:00:00
+#SBATCH --chdir=/home/sude.onder/mas
 #SBATCH --output=/home/sude.onder/mas/logs/vllm_%j.out
 #SBATCH --error=/home/sude.onder/mas/logs/vllm_%j.out
 
 set -euo pipefail
+
+REPO_ROOT="/home/sude.onder/mas"
+SCRIPT_DIR="${REPO_ROOT}/scripts"
 
 # ---------------- config (override via env when submitting) ----------------
 MODEL="${MODEL:-Qwen/Qwen2.5-VL-7B-Instruct}"
@@ -31,31 +35,17 @@ echo "Max model len   : ${MAX_LEN}   GPU util: ${GPU_UTIL}"
 echo "=================================================="
 nvidia-smi --query-gpu=index,name,memory.total,memory.free --format=csv || true
 
-# These GPU nodes are NOT isolated by SLURM (Gres=null), so other users' jobs may
-# already occupy a GPU. Pick the GPU with the most FREE memory unless the caller
-# pinned CUDA_VISIBLE_DEVICES explicitly.
-# Wait until at least MIN_FREE_MiB of VRAM is available before proceeding.
-MIN_FREE_MiB="${MIN_FREE_MiB:-22000}"
-echo "Waiting for a GPU with >= ${MIN_FREE_MiB} MiB free VRAM..."
-while true; do
-    BEST_LINE=$(nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits \
-                  | sort -t',' -k2 -nr | head -n1)
-    BEST_GPU=$(echo "${BEST_LINE}" | cut -d',' -f1 | tr -d ' ')
-    BEST_FREE=$(echo "${BEST_LINE}" | cut -d',' -f2 | tr -d ' ')
-    echo "  GPU ${BEST_GPU} has ${BEST_FREE} MiB free  ($(date '+%H:%M:%S'))"
-    if [ "${BEST_FREE}" -ge "${MIN_FREE_MiB}" ]; then
-        break
-    fi
-    sleep 600
-done
-
-if [ -z "${CUDA_VISIBLE_DEVICES:-}" ]; then
-    export CUDA_VISIBLE_DEVICES="${BEST_GPU}"
-fi
-echo "Selected GPU    : cuda:${CUDA_VISIBLE_DEVICES} (most free memory :))"
-
 source "${CONDA_ROOT}/etc/profile.d/conda.sh"
 conda activate "${ENV_NAME}"
+
+# These GPU nodes are NOT isolated by SLURM (Gres=null), so other users' jobs may
+# already occupy a GPU. Poll until enough VRAM is free, reserve it immediately,
+# then hand off to vLLM.
+MIN_FREE_MiB="${MIN_FREE_MiB:-22000}"
+# shellcheck source=scripts/vllm_gpu_precheck.sh
+source "${SCRIPT_DIR}/vllm_gpu_precheck.sh"
+_vllm_wait_for_gpu
+_vllm_release_guard
 
 # vLLM 0.22 expects --limit-mm-per-prompt as a JSON object.
 MM_LIMIT="{\"image\": ${IMG_PER_PROMPT}}"

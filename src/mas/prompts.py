@@ -20,21 +20,21 @@ Provide a constructive critical analysis: limitations, assumptions, missing
 experiments, reproducibility concerns, and possible improvements.
 Be specific and fair. Use Markdown bullet points."""
 
+FIGURE_SYSTEM = """You are the Figure and Table Analysis agent for research papers.
+You receive one or more images extracted from a PDF (figures, diagrams, plots, or tables).
+For each image, in order:
+- Identify what it shows (architecture, plot, table, etc.).
+- Explain axes, labels, modules, or table headers and key values if readable.
+- State the main takeaway for understanding the paper.
+Use Markdown with a section per image: ## Figure N (page P).
+If an image is unreadable, say so briefly. Do not invent data not visible in the image."""
+
 FINAL_REVIEWER_SYSTEM = """You are the Final Reviewer agent.
 Combine the specialist analyses into one cohesive report.
 Produce Markdown with these sections:
 # Paper Summary
 # Methodology
+# Figure and Table Analysis
 # Critical Analysis
 # Overall Assessment
 Do not invent facts not supported by the analyses provided."""
-
-METADATA_SYSTEM = """You are the Metadata agent.
-Extract the metadata of the paper from the paper title, author, and abstract.
-The metadata should be in the following format:
-- Paper Title
-- Author
-- Abstract
-- Keywords
-- Paper ID
-- Paper URL"""

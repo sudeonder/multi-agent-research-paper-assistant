@@ -22,6 +22,9 @@ class Settings:
     max_paper_chars: int = 28_000
     default_temperature: float = 0.3
     default_max_tokens: int = 2048
+    # Vision (Figure agent) — must match vLLM --limit-mm-per-prompt image=N
+    max_figures_per_request: int = 4
+    max_image_side_px: int = 1024
 
 
 def get_settings() -> Settings:
@@ -35,5 +38,11 @@ def get_settings() -> Settings:
         ),
         default_max_tokens=int(
             os.getenv("LLM_MAX_TOKENS", str(Settings.default_max_tokens))
+        ),
+        max_figures_per_request=int(
+            os.getenv("MAX_FIGURES_PER_REQUEST", str(Settings.max_figures_per_request))
+        ),
+        max_image_side_px=int(
+            os.getenv("MAX_IMAGE_SIDE_PX", str(Settings.max_image_side_px))
         ),
     )
