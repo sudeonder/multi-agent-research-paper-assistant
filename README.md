@@ -54,4 +54,5 @@ bash scripts/run_benchmarks.sh
 | Document | Description |
 |----------|-------------|
 | [docs/architecture.md](docs/architecture.md) | System architecture diagram (inference, orchestration, communication, model sharing) |
-| [docs/technical_report.md](docs/technical_report.md) | One-page technical report (design, efficiency, results, discussion) |
+| [docs/technical_report.md](docs/technical_report.md) | One-page technical report (Markdown) |
+| [docs/technical_report.tex](docs/technical_report.tex) | Formal paper-style report (LaTeX, two-column) |

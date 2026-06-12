@@ -1,0 +1,284 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.75in]{geometry}
+\usepackage{amsmath,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric, fit}
+
+\title{%
+  \textbf{A Multi-Agent Research Paper Assistant with Shared\\
+  Vision--Language Inference on a GPU Cluster}%
+}
+\author{%
+  Sude \"Onder\\
+  \textit{Department of Computer Engineering, Bilkent University}%
+}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We present a multi-agent system for automated analysis of scientific PDFs.
+The pipeline ingests document text and figures, orchestrates six specialist
+agents with LangGraph, and produces a consolidated report.
+All agents share a single \textbf{Qwen2.5-VL-7B-Instruct} model served by
+\textbf{vLLM} on one NVIDIA RTX~4090.
+Agents communicate through a shared state blackboard rather than direct
+message passing.
+We exploit parallel agent execution, prefix caching, and batched multimodal
+requests to reduce end-to-end latency.
+On the \textit{Attention Is All You Need} paper, the parallel analysis wave
+completes in 23.9\,s versus 68.8\,s when agents are run sequentially;
+controlled micro-benchmarks show $2.5$--$3.2\times$ speedups from parallelism
+and vision batching.
+\end{abstract}
+
+\section{Introduction}
+Research papers combine long textual arguments with non-textual evidence in
+figures and tables.
+A practical assistant must therefore support both language understanding and
+vision.
+We target a cluster setting in which inference runs on GPU nodes under SLURM
+while orchestration runs on a CPU login node.
+
+Our design satisfies three constraints:
+(i)~at least three cooperating agents,
+(ii)~one shared inference server, and
+(iii)~efficient reuse of compute across agents analyzing the same document.
+We implement orchestration with \textbf{LangGraph} and inference with
+\textbf{vLLM~0.22}, using a single vision--language model (VLM) for every
+text and image agent.
+
+\section{Model and Inference Engine}
+\subsection{Vision--Language Model}
+We deploy \textbf{Qwen2.5-VL-7B-Instruct}, a 7-billion-parameter
+instruction-tuned VLM capable of both text generation and image understanding.
+One model copy occupies approximately 20\,GB of VRAM on an RTX~4090, leaving
+headroom for KV cache and concurrent requests.
+
+\subsection{vLLM Serving}
+The server is launched via SLURM (\texttt{serve\_vllm.sh}) with:
+\begin{itemize}
+  \item \texttt{--enable-prefix-caching} for KV reuse on repeated prompt prefixes;
+  \item \texttt{--limit-mm-per-prompt \{"image": 4\}} for multimodal inputs;
+  \item continuous batching to schedule multiple HTTP requests on one GPU.
+\end{itemize}
+Clients access the model through the OpenAI-compatible
+\texttt{/v1/chat/completions} endpoint configured in \texttt{.env}
+(\texttt{VLLM\_BASE\_URL}).
+
+\section{System Architecture}
+\subsection{Ingestion}
+\texttt{ingest.py} (PyMuPDF) extracts full text, lightweight section labels,
+and figure PNGs into a \texttt{PaperDoc} object.
+This structured document is cached as \texttt{paper.json} and passed into the
+LangGraph workflow.
+
+\subsection{LangGraph Workflow}
+Figure~\ref{fig:langgraph} shows the compiled \texttt{StateGraph}.
+Execution proceeds in three phases:
+\begin{enumerate}
+  \item \textbf{Planning} --- the Planner reads the paper and writes a short
+        bullet plan to shared state.
+  \item \textbf{Parallel analysis} --- LangGraph \texttt{Send()} fans out to
+        four specialist nodes concurrently.
+  \item \textbf{Synthesis} --- a \texttt{join\_analyses} barrier waits for all
+        four branches; the Final Reviewer then merges their outputs.
+\end{enumerate}
+
+\begin{figure}[t]
+  \centering
+  \resizebox{\columnwidth}{!}{%
+  \begin{tikzpicture}[
+    node distance=0.45cm and 0.35cm,
+    agent/.style={draw, rounded corners, minimum width=1.55cm, minimum height=0.55cm,
+                  align=center, font=\scriptsize},
+    barrier/.style={draw, dashed, rounded corners, minimum width=1.4cm,
+                    minimum height=0.5cm, align=center, font=\scriptsize},
+    every path/.style={-{Stealth[length=1.8mm]}, thick}
+  ]
+    \node[agent] (start) {START};
+    \node[agent, below=of start] (planner) {Planner};
+    \node[agent, below left=0.7cm and -0.1cm of planner] (sum) {Summarizer};
+    \node[agent, below left=0.25cm and 0.9cm of planner] (meth) {Methodology};
+    \node[agent, below right=0.25cm and 0.9cm of planner] (crit) {Critic};
+    \node[agent, below right=0.7cm and -0.1cm of planner] (fig) {Figure (VLM)};
+    \node[barrier, below=1.35cm of planner] (join) {join};
+    \node[agent, below=of join] (final) {Final Reviewer};
+    \node[agent, below=of final] (end) {END};
+
+    \draw (start) -- (planner);
+    \draw (planner) -- (sum);
+    \draw (planner) -- (meth);
+    \draw (planner) -- (crit);
+    \draw (planner) -- (fig);
+    \draw (sum) -- (join);
+    \draw (meth) -- (join);
+    \draw (crit) -- (join);
+    \draw (fig) -- (join);
+    \draw (join) -- (final);
+    \draw (final) -- (end);
+
+    \node[font=\tiny, above=0.05cm of sum] {parallel};
+  \end{tikzpicture}%
+  }
+  \caption{LangGraph agent workflow. After planning, four analysis agents run
+  in parallel; \texttt{join\_analyses} ensures the Final Reviewer waits for all.}
+  \label{fig:langgraph}
+\end{figure}
+
+\section{Agent Roles and Rationale}
+We decompose paper understanding into complementary specialists rather than a
+single monolithic prompt.
+
+\begin{table}[t]
+  \centering
+  \caption{LangGraph agents, state fields, and modality.}
+  \label{tab:agents}
+  \scriptsize
+  \begin{tabular}{@{}llll@{}}
+    \toprule
+    \textbf{Agent} & \textbf{Reads} & \textbf{Writes} & \textbf{Modality} \\
+    \midrule
+    Planner        & \texttt{paper} & \texttt{plan} & text \\
+    Summarizer     & \texttt{paper}, \texttt{plan} & \texttt{summary} & text \\
+    Methodology    & \texttt{paper} & \texttt{methodology} & text \\
+    Critic         & \texttt{paper} & \texttt{critique} & text \\
+    Figure         & \texttt{paper}, PNG paths & \texttt{figure\_analysis} & vision \\
+    Final Reviewer & all analyses & \texttt{final\_report} & text \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{Planner} produces a concise roadmap so downstream agents share a
+common notion of what to emphasize.
+\textbf{Summarizer} targets problem statement, contributions, and significance.
+\textbf{Methodology} focuses on experimental setup; it additionally receives
+section snippets (e.g., Methods, Experiments) detected at ingest time.
+\textbf{Critic} evaluates limitations and reproducibility.
+\textbf{Figure} sends up to four extracted images in \emph{one} multimodal
+request---the same VLM handles plots, diagrams, and tables without a
+separate vision model.
+\textbf{Final Reviewer} synthesizes specialist outputs into submission-ready
+Markdown sections.
+
+\section{Inter-Agent Communication}
+Agents do \emph{not} invoke one another directly.
+LangGraph maintains a typed dictionary, \texttt{AgentState}, acting as a
+\textbf{blackboard}:
+\begin{verbatim}
+paper, plan, summary, methodology,
+critique, figure_analysis, final_report
+\end{verbatim}
+Each node function returns a partial update (e.g.,
+\texttt{\{"summary": "..."\}}), which LangGraph merges into global state.
+This pattern decouples agent logic from routing: parallel branches write
+disjoint keys without race conditions on unrelated fields.
+
+Communication with the model is \textbf{stateless HTTP}.
+Every node calls \texttt{llm.py}, which wraps the OpenAI Python client.
+Text agents include a standardized \texttt{format\_paper\_block(paper)} prefix;
+the Figure agent encodes PNGs as base64 \texttt{image\_url} parts.
+Thus orchestration communication (state) is separate from inference
+communication (REST).
+
+\section{Efficient Inference Strategy}
+\begin{itemize}
+  \item \textbf{Single shared VLM.} One server, one GPU copy of the model;
+        no per-agent model loading.
+  \item \textbf{Parallel orchestration.} \texttt{Send()} schedules
+        Summarizer, Methodology, Critic, and Figure together; wall time of the
+        wave approaches $\max_i T_i$ rather than $\sum_i T_i$.
+  \item \textbf{Prefix caching.} Repeated document text across agents enables
+        vLLM to reuse KV blocks when token prefixes align; benefit is largest
+        for identical prompts (benchmarked separately).
+  \item \textbf{Batched vision.} One request with $N$ images avoids $N$
+        round-trips and amortizes multimodal prefill.
+\end{itemize}
+vLLM continuous batching interleaves concurrent agent requests on the same
+engine instead of requiring independent GPU processes.
+
+\section{Experimental Results}
+\subsection{End-to-End Pipeline}
+We evaluate on \textit{Attention Is All You Need} (11 pages, 3 figures) with
+full generation limits (\texttt{max\_tokens=2048}) on \texttt{gpu3:8000}.
+
+\begin{table}[t]
+  \centering
+  \caption{Production pipeline timings (seconds).}
+  \label{tab:pipeline}
+  \scriptsize
+  \begin{tabular}{@{}lr@{}}
+    \toprule
+  \textbf{Metric} & \textbf{Time (s)} \\
+    \midrule
+    Total wall time & 78.3 \\
+    PDF ingestion & 0.4 \\
+    LangGraph execution & 77.8 \\
+    Parallel wave ($\max$ of 4 agents) & 23.9 \\
+    Parallel wave (sequential sum) & 68.8 \\
+    Final Reviewer & 48.5 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Parallel analysis reduces the specialist stage by approximately
+$68.8 - 23.9 = 44.9$\,s.
+The critical path is
+$\text{ingest} + \text{planner} + \max(\text{parallel agents}) +
+\text{final}$.
+
+\subsection{Controlled Micro-Benchmarks}
+Benchmarks use \texttt{max\_tokens=128} for shorter completions.
+
+\begin{table}[t]
+  \centering
+  \caption{Efficiency ablations (speedup vs.\ sequential baseline).}
+  \label{tab:bench}
+  \scriptsize
+  \begin{tabular}{@{}lcc@{}}
+    \toprule
+    \textbf{Experiment} & \textbf{Sequential} & \textbf{Parallel / Batched} \\
+    \midrule
+    Client text agents (3) & 6.51\,s & 2.28\,s ($2.86\times$) \\
+    LangGraph chain vs.\ Send+join & 10.46\,s & 3.82\,s ($2.74\times$) \\
+    Vision: per-image vs.\ batch (3 fig.) & 6.94\,s & 2.76\,s ($2.52\times$) \\
+    HTTP burst (4 requests) & 4.20\,s & 1.30\,s ($3.22\times$) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Prefix-cache probes with differing system prompts per agent showed modest
+warm-speedup ($\text{cold}/\text{warm} \approx 0.95$), consistent with
+divergent token prefixes at the start of each composed prompt.
+
+\section{Discussion and Conclusion}
+\textbf{Strengths.} The architecture meets multi-agent and shared-server
+requirements while keeping deployment simple: SLURM starts vLLM once; the
+login node runs LangGraph and reporting.
+Specialist decomposition improves interpretability---each output is stored as a
+separate Markdown artifact before consolidation.
+
+\textbf{Limitations.} GPU nodes are not fully isolated; foreign vLLM jobs can
+consume VRAM.
+The Final Reviewer dominates latency and could be optimized via input
+compression.
+Figure quality depends on PDF rasterization heuristics.
+
+\textbf{Conclusion.} A blackboard-based LangGraph workflow over a single
+Qwen2.5-VL vLLM server is a practical pattern for cluster-based paper
+analysis.
+Parallel agent orchestration and batched multimodal requests yield
+$2.5$--$3.2\times$ measured speedups without replicating model weights.
+
+\section*{Reproducibility}
+Code: \url{https://github.com/sudeonder/multi-agent-research-paper-assistant}.
+Run \texttt{bash scripts/run\_pipeline.sh --wandb} and
+\texttt{bash scripts/run\_benchmarks.sh} after \texttt{scripts/setup\_env.sh}
+and \texttt{sbatch scripts/serve\_vllm.sh}.
+
+\end{document}

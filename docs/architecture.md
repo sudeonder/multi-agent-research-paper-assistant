@@ -1,77 +1,86 @@
 # System Architecture — Multi-Agent Research Paper Assistant
 
-## Diagram
+## LangGraph agent workflow
+
+Basic `StateGraph` compiled in `graph.py`. All nodes read/write shared **`AgentState`**; each agent node calls the shared vLLM server via `llm.py`.
 
 ```mermaid
 flowchart TB
-    subgraph client ["Login node (CPU) — Client pipeline"]
-        PDF["PDF input"]
-        ING["PDF ingestion\n(PyMuPDF)"]
-        DOC["PaperDoc\n(text + figure PNGs)"]
-        LG["LangGraph orchestration\nStateGraph + Send/join"]
-        STATE[("AgentState\nblackboard")]
-        REP["Report assembly\nreport.md / report.json"]
+    START([START]) --> P[Planner]
 
-        PDF --> ING --> DOC
-        DOC --> LG
-        LG <--> STATE
-        LG --> REP
-    end
+    P -->|"Send()"| S[Summarizer]
+    P -->|"Send()"| M[Methodology]
+    P -->|"Send()"| C[Critic]
+    P -->|"Send()"| F[Figure VLM]
 
-    subgraph agents ["Specialist agents (LangGraph nodes)"]
-        P["Planner"]
-        S["Summarizer"]
-        M["Methodology"]
-        C["Critic"]
-        F["Figure (VLM)"]
-        R["Final Reviewer"]
-    end
+    S --> J[join_analyses]
+    M --> J
+    C --> J
+    F --> J
 
-    subgraph comm ["Communication"]
-        HTTP["OpenAI-compatible HTTP\nPOST /v1/chat/completions"]
-        LLM["llm.py client\nchat_complete / chat_complete_vision"]
-    end
+    J --> R[Final Reviewer]
+    R --> END_NODE([END])
 
-    subgraph server ["GPU node — Shared inference engine"]
-        SLURM["SLURM sbatch\nserve_vllm.sh"]
-        VLLM["vLLM 0.22\nQwen2.5-VL-7B-Instruct"]
-        GPU["Single RTX 4090\nprefix caching ON"]
-        SLURM --> VLLM --> GPU
-    end
+    STATE[("AgentState blackboard")]
+    STATE -.->|paper, plan| P
+    STATE -.->|paper, plan| S
+    STATE -.->|paper| M
+    STATE -.->|paper| C
+    STATE -.->|paper + figure PNGs| F
+    STATE -.->|summary, methodology,\ncritique, figure_analysis| R
 
-    LG --> P
-    P -->|"Send() parallel fan-out"| S
-    P --> M
-    P --> C
-    P --> F
-    S --> JOIN["join_analyses\nbarrier"]
-    M --> JOIN
-    C --> JOIN
-    F --> JOIN
-    JOIN --> R
-    R --> REP
-
-    P & S & M & C --> LLM
-    F --> LLM
-    R --> LLM
-    LLM --> HTTP
-    HTTP --> VLLM
-
-    VLLM -->|"completions + token usage"| HTTP
-    HTTP --> LLM
-    LLM -->|"update state fields"| STATE
+    P -.->|plan| STATE
+    S -.->|summary| STATE
+    M -.->|methodology| STATE
+    C -.->|critique| STATE
+    F -.->|figure_analysis| STATE
+    R -.->|final_report| STATE
 ```
 
-## Legend
+| Node | Reads from state | Writes to state | Model call |
+|------|------------------|-----------------|------------|
+| **Planner** | `paper` | `plan` | Text |
+| **Summarizer** | `paper`, `plan` | `summary` | Text |
+| **Methodology** | `paper` | `methodology` | Text |
+| **Critic** | `paper` | `critique` | Text |
+| **Figure** | `paper`, figure paths | `figure_analysis` | Vision (≤4 images) |
+| **join_analyses** | — | — | Barrier (waits for all four) |
+| **Final Reviewer** | all analyses | `final_report` | Text |
 
-| Component | Role |
-|-----------|------|
-| **Inference engine** | One `vllm serve` process on a SLURM GPU node (`scripts/serve_vllm.sh`). Serves **Qwen2.5-VL-7B-Instruct** with `--enable-prefix-caching`, continuous batching, and multimodal support (≤4 images/prompt). |
-| **Agent orchestration** | **LangGraph** `StateGraph`: Planner → parallel analysis (`Send`) → `join_analyses` → Final Reviewer. Six agent roles; five call the model, Final merges outputs. |
-| **Communication flow** | Agents do **not** call each other directly. Each node reads/writes shared **`AgentState`**. Model access is **stateless HTTP** via `llm.py` (OpenAI Python SDK → `VLLM_BASE_URL`). |
-| **Model sharing** | **One model, one server, one GPU** for all text and vision agents. Parallel agents issue concurrent HTTP requests; vLLM schedules/batches them on the same engine. |
+**Execution order:** Planner runs first → four analysis agents run **in parallel** (`Send`) → `join_analyses` blocks until all finish → Final Reviewer runs once.
 
-## Request flow (single agent)
+---
+
+## System architecture
+
+```mermaid
+flowchart TB
+    subgraph client ["Login node (CPU)"]
+        PDF[PDF] --> ING[ingest.py]
+        ING --> DOC[PaperDoc]
+        DOC --> LG[LangGraph\ngraph.py]
+        LG --> REP[report.py]
+    end
+
+    subgraph graph ["LangGraph agents"]
+        direction TB
+        P2[Planner] --> PAR[Parallel: S / M / C / Figure]
+        PAR --> J2[join]
+        J2 --> FR[Final Reviewer]
+    end
+
+    subgraph infer ["GPU node — shared inference"]
+        VLLM[vLLM :8000\nQwen2.5-VL-7B\nprefix caching]
+    end
+
+    LG --> graph
+    P2 & PAR & FR --> HTTP[llm.py\nOpenAI HTTP client]
+    HTTP <--> VLLM
+```
+
+---
+
+## Communication and model sharing
 
 ```mermaid
 sequenceDiagram
@@ -80,22 +89,31 @@ sequenceDiagram
     participant L as llm.py
     participant V as vLLM server
 
-    LG->>A: invoke(state)
-    A->>A: build system + user prompt
+    LG->>A: invoke(AgentState)
+    A->>A: build prompts from state
     A->>L: chat_complete / chat_complete_vision
-    L->>V: HTTP POST /v1/chat/completions
-    V-->>L: completion JSON
+    L->>V: POST /v1/chat/completions
+    V-->>L: completion + token usage
     L-->>A: text
-    A-->>LG: {field: text} merges into state
+    A-->>LG: merge {field: value} into state
 ```
 
-## Deployment topology
+| Concern | How it works |
+|---------|----------------|
+| **Agent orchestration** | LangGraph `StateGraph` + `Send()` fan-out + `join_analyses` barrier |
+| **Inter-agent communication** | Shared `AgentState` blackboard — no direct agent-to-agent messages |
+| **Inference engine** | One `vllm serve` job (`scripts/serve_vllm.sh`) on one RTX 4090 |
+| **Model sharing** | All agents use the same `VLLM_BASE_URL` and model name; parallel requests are batched by vLLM on one GPU |
+
+---
+
+## Deployment
 
 ```mermaid
 flowchart LR
-    LEYLAK["leylak\nlogin node"] -->|"HTTP :8000"| GPU3["gpu3 / gpu4\nRTX 4090"]
-    LEYLAK -->|"sbatch"| GPU3
+    LOGIN[Login node\nmas.run] -->|HTTP :8000| GPU[GPU node\ngpu3 / gpu4]
+    LOGIN -->|sbatch| GPU
 ```
 
-- **Process A (GPU):** long-running vLLM server job.
-- **Process B (login):** `python -m mas.run` — ingest + LangGraph + report; no local GPU.
+- **Process A (GPU):** long-running vLLM server (`sbatch scripts/serve_vllm.sh`).
+- **Process B (login):** `python -m mas.run` — ingest, LangGraph, report; no local GPU.
